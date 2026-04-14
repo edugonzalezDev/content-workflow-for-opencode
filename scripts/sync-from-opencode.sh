@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Resolve paths relative to this script — works regardless of where you call it from
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DST="$WORKSPACE_ROOT/opencode"
 OPENCODE_ROOT="/home/lab/.config/opencode"
 
