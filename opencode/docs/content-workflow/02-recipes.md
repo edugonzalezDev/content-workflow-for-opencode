@@ -1,6 +1,6 @@
-# Content Workflow V2 — Content Recipes
+# Content Workflow V4 — Content Recipes
 
-Recipes are the primary way to control what kind of content gets produced in a cycle. They bundle mode + platforms + angles + constraints into a named preset.
+Recipes are the primary way to control what kind of content gets produced in a cycle. They bundle mode + platforms + formats + angles + constraints into a named preset.
 
 ## Built-in Recipes
 
@@ -13,6 +13,7 @@ technical-depth:
   description: "Post técnico profundo para audiencias de desarrollo"
   mode: "educational"
   platforms: ["linkedin"]
+  formats: ["linkedin-post", "linkedin-carousel"]
   angles:
     - "lección-aprendida"
     - "decision-de-arquitectura"
@@ -24,7 +25,7 @@ technical-depth:
     - "explicar el razonamiento detrás de la decisión, no solo el resultado"
 ```
 
-**When to use**: You merged a PR that involved an architecture decision, refactor, or interesting bug fix. You want a detailed post with full context and reasoning.
+**When to use**: You merged a PR that involved an architecture decision, refactor, or interesting bug fix. Produces both a `linkedin-post` and a `linkedin-carousel` for each idea — two drafts per idea, in parallel.
 
 **Example activation**: `/content-new --recipe technical-depth`
 
@@ -39,6 +40,7 @@ quick-take:
   description: "Opinión breve y directa — bajo esfuerzo, alta frecuencia"
   mode: "quick-take"
   platforms: ["linkedin-short"]
+  formats: ["linkedin-post"]
   angles:
     - "lección-aprendida"
     - "mejora-dx"
@@ -48,7 +50,7 @@ quick-take:
     - "máximo 2 párrafos en el cuerpo"
 ```
 
-**When to use**: You have a small insight, a tool win, or a short observation that doesn't warrant a full post. Fast to produce, light on detail requirements.
+**When to use**: You have a small insight, a tool win, or a short observation that doesn't warrant a full post. Fast to produce, light on detail requirements. Single format: `linkedin-post` only.
 
 **Example activation**: `/content-new --recipe quick-take`
 
@@ -63,6 +65,7 @@ personal-story:
   description: "Historia personal del proceso de construcción"
   mode: "story"
   platforms: ["linkedin"]
+  formats: ["linkedin-post", "linkedin-article"]
   angles:
     - "antes-despues"
     - "error-que-me-enseno"
@@ -74,9 +77,37 @@ personal-story:
     - "no terminar con una solución perfecta — mostrar el proceso"
 ```
 
-**When to use**: You went through a meaningful struggle and want to write about the journey, not just the outcome. Best for larger refactors, migrations, or personal development moments.
+**When to use**: You went through a meaningful struggle and want to write about the journey, not just the outcome. Produces a `linkedin-post` and a `linkedin-article` per idea — two formats in parallel.
 
 **Example activation**: `/content-new --recipe personal-story`
+
+---
+
+### `deep-dive`
+
+For long-form LinkedIn articles on complex technical topics with multiple sections.
+
+```yaml
+deep-dive:
+  description: "Artículo profundo de LinkedIn"
+  mode: "educational"
+  platforms: ["linkedin-article"]
+  formats: ["linkedin-article", "linkedin-post"]
+  angles:
+    - "decision-de-arquitectura"
+    - "patron-descubierto"
+    - "leccion-aprendida"
+  variant_count: 3
+  min_supporting_details: "high"
+  extra_constraints:
+    - "mínimo 3 secciones con H2"
+    - "incluir referencias técnicas concretas en cada sección"
+    - "conclusión con reflexión transferible"
+```
+
+**When to use**: You want to produce a full LinkedIn article (1500–8000 chars, multiple H2 sections) as the primary deliverable, plus a short LinkedIn post as a teaser. High content richness required.
+
+**Example activation**: `/content-new --recipe deep-dive`
 
 ---
 
@@ -88,10 +119,52 @@ personal-story:
 |----------|--------|
 | `mode` | Activates a content mode (opening strategy, tone, variant strategies, length) |
 | `platforms` | Sets the target platforms for formatting and metadata |
+| `formats` | **V3** — List of format IDs to produce per idea (e.g., `linkedin-post`, `linkedin-carousel`). Determines the draft matrix width. |
 | `angles` | Preferred idea angles for the ideate phase |
-| `variant_count` | How many variants to produce per idea in the draft phase |
+| `variant_count` | How many variants to produce per idea×format cell in the draft phase |
 | `min_supporting_details` | Minimum idea richness required before drafting (`low`, `medium`, `high`) |
 | `extra_constraints` | Additional guardrails injected into draft phase |
+
+### The `formats` Field (V3)
+
+`formats` is the most important V3 addition to recipes. It controls which format types get produced for **each idea** — one parallel draft agent is spawned per `(idea, format)` cell.
+
+```
+3 ideas × formats: [linkedin-post, linkedin-carousel]
+  = 6 draft cells, all launched in parallel
+```
+
+If `formats` is absent from a recipe, the system falls back to:
+1. `--formats` flag from the command
+2. `defaults.active_formats` from the config
+3. Hardcoded default: `["linkedin-post"]`
+
+### Series via Recipes
+
+To produce a LinkedIn post series, include `linkedin-post-series` in `formats`:
+
+```yaml
+content_recipes:
+  series-launch:
+    description: "Serie de posts para lanzamiento de proyecto"
+    mode: "story"
+    platforms: ["linkedin"]
+    formats: ["linkedin-post-series", "linkedin-post"]
+    series_length: 5          # optional override; defaults to platform_profiles.linkedin-post-series.series_length
+    angles:
+      - "antes-despues"
+    variant_count: 3
+    min_supporting_details: "high"
+```
+
+When a `series_length` override is set in the recipe, it overrides the default series length from the platform profile for this cycle only.
+
+Alternatively, use the `--series` flag to add `linkedin-post-series` to whatever formats are already resolved without creating a dedicated recipe:
+
+```
+/content-new --recipe technical-depth --series
+# → active_formats: [linkedin-post, linkedin-carousel, linkedin-post-series]
+```
 
 ### What a Recipe Does NOT Override
 
@@ -122,6 +195,7 @@ content_recipes:
     description: "Post para lanzar una nueva feature o proyecto"
     mode: "story"
     platforms: ["linkedin"]
+    formats: ["linkedin-post", "linkedin-carousel"]
     angles:
       - "antes-despues"
       - "decision-de-arquitectura"
@@ -137,13 +211,14 @@ content_recipes:
 
 ## Recipes Without a Mode
 
-If a recipe doesn't specify a `mode`, the `default` mode is used. This is valid for simple recipes that just want to pin angles and constraints without adjusting tone:
+If a recipe doesn't specify a `mode`, the `default` mode is used. This is valid for simple recipes that just want to pin formats, angles, and constraints without adjusting tone:
 
 ```yaml
 content_recipes:
   devx-wins:
     description: "Mejoras de developer experience — tooling, CI, workflow"
     platforms: ["linkedin"]
+    formats: ["linkedin-post"]
     angles:
       - "mejora-dx"
     variant_count: 2
@@ -197,3 +272,18 @@ Variant strategies define the structural approach for each draft variant. When a
 - **Variant A**: `problema -> proceso -> aprendizaje`
 - **Variant B**: `insight -> ejemplo concreto -> takeaway`
 - **Variant C**: `pregunta honesta -> contexto -> reflexión`
+
+---
+
+## Format Fitness Reference
+
+`format_fitness` in the config defines the minimum content quality required before a given format is considered eligible for an idea. The ideate phase uses this to populate `format_potential` on each idea card.
+
+| Format | Key Requirement |
+|--------|----------------|
+| `linkedin-post` | Any content potential (low threshold) |
+| `linkedin-carousel` | ≥3 discrete points; medium content potential; angles: antes-despues, patron-descubierto, decision-de-arquitectura |
+| `linkedin-article` | High supporting detail; high content potential; angles: decision-de-arquitectura, leccion-aprendida, patron-descubierto |
+| `linkedin-post-series` | ≥2 sequential phases; medium potential; angles: antes-despues, patron-descubierto, error-que-me-enseno |
+
+If an idea doesn't meet the fitness criteria for a format, that format is excluded from the idea's `format_potential` list — even if the recipe includes it. This prevents producing weak carousels or articles from thin ideas.

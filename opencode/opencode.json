@@ -14,6 +14,19 @@
         "write": true
       }
     },
+    "content-image": {
+      "description": "Content workflow — generates visual briefs and AI image prompts from published posts",
+      "hidden": true,
+      "mode": "subagent",
+      "model": "openai/gpt-5.4",
+      "prompt": "{file:./prompts/content/image.md}",
+      "tools": {
+        "bash": true,
+        "glob": true,
+        "read": true,
+        "write": true
+      }
+    },
     "content-ideate": {
       "description": "Content workflow ideate — extracts content ideas from activity",
       "hidden": true,

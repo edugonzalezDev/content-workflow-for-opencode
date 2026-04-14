@@ -29,11 +29,17 @@ NOTE: the preferred path is (1) — compact rules pre-injected by the orchestrat
 | Init config (repos, profile, defaults) | `content-init/{project}` |
 | Scan results for a cycle | `content/{cycle}/scan` |
 | Ideas extracted from scan | `content/{cycle}/ideas` |
-| Draft posts generated | `content/{cycle}/drafts` |
+| Draft posts generated (index — all formats) | `content/{cycle}/drafts` |
+| Draft posts — linkedin-post format | `content/{cycle}/drafts/linkedin-post` |
+| Draft posts — linkedin-carousel format | `content/{cycle}/drafts/linkedin-carousel` |
+| Draft posts — linkedin-article format | `content/{cycle}/drafts/linkedin-article` |
 | Published/saved posts | `content/{cycle}/published` |
 | Cycle state | `content/{cycle}/state` |
+| Image briefs for a cycle | `content/{cycle}/image-briefs` |
 
 Where `{cycle}` is the date-based cycle name (e.g., `2026-04-12`).
+
+> **V3 note**: `content/{cycle}/drafts` now acts as an **index** over per-format keys. Each draft sub-agent writes to its own `content/{cycle}/drafts/{format}` key. The orchestrator assembles the index from all per-format keys after all agents complete. When only V2 post-only cycles are used, `content/{cycle}/drafts` retains its V2 meaning (single key for all drafts). The per-format keys are NEW V3 additions.
 
 ### Retrieval Pattern
 
@@ -71,7 +77,7 @@ mem_save(
 `topic_key` enables upserts — saving again updates, not duplicates.
 
 2. **Files** — for human review and version control:
-Output directory is configured at init time (default: `~/content/drafts`).
+Output directory is configured at init time (default: `./output` relative to workspace root, stored as absolute path).
 ```
 {output-dir}/{cycle}/{artifact-type}.md       ← scan, ideas
 {output-dir}/{cycle}/posts/{post-slug}.md     ← individual draft posts
@@ -108,7 +114,7 @@ Example:
 ```markdown
 **Status**: success
 **Summary**: Scan completed for cycle `2026-04-12`. Found 47 commits across 3 repos.
-**Artifacts**: Engram `content/2026-04-12/scan` | `~/content/drafts/2026-04-12/scan.md`
+**Artifacts**: Engram `content/2026-04-12/scan` | `{output-dir}/2026-04-12/scan.md`
 **Next**: content-ideate
 **Risks**: None
 **Skill Resolution**: injected — 2 skills (go-testing, react-19)
@@ -118,14 +124,19 @@ Example:
 
 **Purpose**: Ensures voice consistency across ALL text-generating phases (ideate, draft, publish).
 
-### V2 Config Detection
+### Config Version Detection
 
 Before loading any profile or platform data, detect the config version:
 
 ```
-IF config has `creator_core` section:
+IF config has `schema_version: "3.0"` OR has `format_fitness` section:
+  → V3 config — read from V3 sections (creator_core, content_modes, platform_profiles with format_type,
+    content_recipes with formats, format_fitness, defaults.active_formats)
+  → Full format-aware pipeline is active
+ELSE IF config has `creator_core` section:
   → V2 config — read from V2 sections (creator_core, content_modes, platform_profiles)
   → For missing V2 sections, check V1.1 fallbacks per mapping in Section E3
+  → Note (do NOT block): "Config is V2. To use carousel/article formats, re-init with /content-init for V3."
 ELSE IF config has `creator_profile` section:
   → V1.1 config — read from V1.1 sections
   → Apply V1.0 Compatibility Fallbacks for any missing extended fields (Section E4)
@@ -221,6 +232,8 @@ platform_profiles:
     cta_style: "invitación breve — una línea"
 ```
 
+> **V3 addition**: Each platform profile gains a `format_type` field (`post | carousel | article`). See Section F for full V3 schema details.
+
 #### `content_recipes` (V2 production bundles)
 
 ```yaml
@@ -245,6 +258,8 @@ content_recipes:
     extra_constraints:
       - "máximo 2 párrafos en el cuerpo"
 ```
+
+> **V3 addition**: Each recipe gains a `formats` field (e.g., `formats: ["linkedin-post", "linkedin-carousel"]`). If `formats` is absent, the system MUST treat the recipe as `formats: ["linkedin-post"]`. See Section F for full V3 schema details.
 
 ### E2. Cycle Context (injected by orchestrator)
 
@@ -303,6 +318,9 @@ When ANY field is missing (V1.1 config or incomplete V2), apply these fallbacks 
 | `platform_profiles` | Assume `linkedin` with defaults: 800-1300 chars, 3-5 hashtags, max 3 emojis |
 | `content_modes` | Use built-in `default` mode |
 | `content_recipes` | No recipe active — use defaults |
+| `format_potential` (idea card) | Treat as `["linkedin-post"]` — linkedin-post is the universal fallback format |
+| `recipe.formats` | Treat as `["linkedin-post"]` — recipe constrains to post-only by default |
+| `defaults.active_formats` | Treat as `["linkedin-post"]` |
 
 ### E5. Resolution Precedence (when NOT injected by orchestrator)
 
@@ -357,3 +375,164 @@ If any generated text matches an `anti_patterns` OR `avoid_explicitly` entry OR 
 - Flag it in the return envelope under `risks`
 - Either rewrite the offending section or mark it for human review
 - NEVER silently pass anti-pattern content downstream
+
+## F. V3 Contract (schema_version: "3.0")
+
+This section documents all V3 additions introduced by the **atomic-content-linkedin** change. All downstream skills (content-init, content-ideate, content-draft, orchestrator, content-publish) MUST comply with this contract when operating on a V3 config.
+
+### F1. Schema Marker
+
+V3 configs MUST carry the top-level marker:
+
+```yaml
+schema_version: "3.0"
+```
+
+Absence of this marker means V2 or older. V3 detection logic: see "Config Version Detection" in Section E.
+
+### F2. V3 Schema Fields
+
+| Field | Location in Config | Type | Description |
+|-------|--------------------|------|-------------|
+| `schema_version` | top-level | string | Must be `"3.0"` for V3 configs |
+| `defaults.active_formats` | `defaults` block | list of strings | Default format set used when no recipe `formats` field is present. E.g., `["linkedin-post"]` |
+| `format_type` | `platform_profiles.{profile_id}` | string | Drives generation logic in content-draft. Values: `post \| carousel \| article \| series` |
+| `formats` | `content_recipes.{recipe_id}` | list of strings | Constrains which formats are available during ideation for this recipe. E.g., `["linkedin-post", "linkedin-carousel"]` |
+| `format_fitness` | top-level section | map | User-configurable thresholds that determine if an idea qualifies for each format |
+| `format_potential` | Idea card (ideation output) | list of strings | Ordered list of formats this idea qualifies for, e.g., `["linkedin-post", "linkedin-carousel"]`. Best fit first. |
+| `format_fitness_notes` | Idea card (ideation output) | string | Brief justification for each format included/excluded, e.g., `"carousel: 4 discrete points found (≥3 threshold)"` |
+| `active_formats` | Cycle state | list of strings | Resolved format set for this cycle — from recipe `formats` OR `defaults.active_formats` |
+
+### F3. File Naming Convention (V3)
+
+V3 introduces a `{format}` suffix to output filenames to distinguish per-format files.
+
+| Stage | V2 naming | V3 naming |
+|-------|-----------|-----------|
+| Draft files | `idea-{n}-{slug}.md` | `idea-{n}-{slug}-{format}.md` |
+| Final files | `post-{n}-{slug}.md` | `post-{n}-{slug}-{format}.md` |
+
+Where `{format}` is one of: `linkedin-post`, `linkedin-carousel`, `linkedin-article`, `linkedin-post-series`.
+
+Examples:
+- `idea-1-jwt-refactor-linkedin-post.md`
+- `idea-1-jwt-refactor-linkedin-carousel.md`
+- `post-2-deploy-pipeline-linkedin-article.md`
+
+**Image brief naming** (added by `content-image` phase, stored alongside final files):
+
+| Brief type | Pattern | Example |
+|------------|---------|---------|
+| Post image brief | `images/{post-slug}/image-brief.md` | `images/post-1-jwt-refactor-linkedin-post/image-brief.md` |
+| Carousel cover brief | `images/{post-slug}/image-brief.md` | `images/post-2-sdd-carousel/image-brief.md` |
+| Carousel slide brief | `images/{post-slug}/slide-{N}-brief.md` | `images/post-2-sdd-carousel/slide-2-brief.md` |
+| Series visual identity | `images/{post-slug}-series/visual-identity-brief.md` | `images/post-3-auth-series/visual-identity-brief.md` |
+| Series per-post brief | `images/{post-slug}-series/p{N}-brief.md` | `images/post-3-auth-series/p1-brief.md` |
+
+Where `{post-slug}` matches the final file name without the `.md` extension (e.g., `post-1-jwt-refactor-linkedin-post`).
+
+**Series naming exception**: `linkedin-post-series` final files use a **subdirectory** instead of a single flat file:
+
+```
+final/post-{n}-{slug}-series/    ← subdirectory
+  p1.md
+  p2.md
+  ...
+  pN.md
+```
+
+Example: `final/post-2-sdd-workflow-series/p1.md` through `p4.md`
+
+The draft file still uses the standard flat naming: `idea-{n}-{slug}-linkedin-post-series.md` (no subdirectory for drafts).
+
+### F4. Fallback Rules
+
+These fallbacks MUST be applied by ALL V3-aware phases. They are also listed in Section E4 for completeness.
+
+| Condition | Fallback |
+|-----------|----------|
+| Idea card is missing `format_potential` | Treat as `["linkedin-post"]` |
+| Recipe is missing `formats` field | Treat as `["linkedin-post"]` |
+| `defaults.active_formats` is absent | Treat as `["linkedin-post"]` |
+| No format passes fitness thresholds for an idea | Assign `["linkedin-post"]` — linkedin-post is the universal fallback (always passes) |
+
+**Critical rule**: `linkedin-post` is ALWAYS a valid format for any idea. No idea should ever end up with an empty `format_potential` list.
+
+**Series is NOT a fallback**: `linkedin-post-series` is NEVER automatically assigned as a fallback. It must be explicitly present in `active_formats` (via `--series` flag or recipe `formats` field) AND must pass fitness thresholds in Step 7b. Only `linkedin-post` is the universal fallback format.
+
+### F5. Topic Key Map (V3 additions)
+
+The following keys are NEW in V3. They supplement (not replace) the V2 key `content/{cycle}/drafts`.
+
+| Artifact | Topic Key | V2 or V3 |
+|----------|-----------|----------|
+| Drafts index (all formats combined) | `content/{cycle}/drafts` | V2 key — **updated meaning** in V3: now acts as index over per-format keys |
+| linkedin-post drafts | `content/{cycle}/drafts/linkedin-post` | **NEW V3** |
+| linkedin-carousel drafts | `content/{cycle}/drafts/linkedin-carousel` | **NEW V3** |
+| linkedin-article drafts | `content/{cycle}/drafts/linkedin-article` | **NEW V3** |
+| linkedin-post-series drafts | `content/{cycle}/drafts/linkedin-post-series` | **NEW V3** |
+| Image briefs | `content/{cycle}/image-briefs` | **NEW V4** |
+
+**Write pattern** (content-draft V3): Each draft sub-agent writes to its own `content/{cycle}/drafts/{format}` key.
+
+**Index pattern** (orchestrator V3): After all draft agents complete, the orchestrator reads each `content/{cycle}/drafts/{format}` key and assembles the `content/{cycle}/drafts` index.
+
+**Read pattern** (content-publish V3): Read `content/{cycle}/drafts` for the full list of all approved drafts across formats. For format-specific filtering, read `content/{cycle}/drafts/{format}` directly.
+
+## F6. V4 Contract (schema_version: "4.0")
+
+This section documents all V4 additions introduced by the **content-image-gen** change. All downstream skills (content-init, content-image, orchestrator) MUST comply with this contract when operating on a V4 config.
+
+### F6.1. Schema Marker
+
+V4 configs MUST carry the top-level marker:
+
+```yaml
+schema_version: "4.0"
+```
+
+V4 is ONLY written when `visual_identity` is collected. V3 configs without `visual_identity` remain fully valid — they do NOT need to upgrade to V4. Absence of `schema_version: "4.0"` means V3 or older; image generation MUST use the neutral/professional fallback (see F6.3).
+
+### F6.2. V4 Schema Fields — `visual_identity`
+
+The `visual_identity` section is OPTIONAL and top-level:
+
+```yaml
+visual_identity:
+  style: "flat-illustration"        # photo-realistic | flat-illustration | 3D-render | typographic | abstract
+  mood: ""                           # e.g. "technical, approachable, builder energy"
+  primary_color: ""                  # hex or descriptive (e.g. "#1A73E8" or "deep blue")
+  secondary_color: ""
+  accent_color: ""
+  content_focus: ""                  # subjects that appear (code, people, diagrams, etc.)
+  avoid_elements: []                 # hard no's — e.g. ["stock photos", "corporate handshakes"]
+  typography_in_images: false        # true if brand uses text overlays in images
+  font_mood: ""                      # populated only when typography_in_images: true (e.g. "bold sans-serif, confident")
+```
+
+**Rule**: `schema_version: "4.0"` MUST be written when and only when `visual_identity` is collected and non-empty. When the user skips visual identity collection, the config version MUST remain as `"3.0"` (or the existing version) — it MUST NOT be bumped.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `style` | string | yes (when visual_identity present) | Overall visual aesthetic |
+| `mood` | string | yes (when visual_identity present) | Emotional tone of imagery |
+| `primary_color` | string | recommended | Brand primary color |
+| `secondary_color` | string | optional | Brand secondary color |
+| `accent_color` | string | optional | Brand accent color |
+| `content_focus` | string | recommended | Subjects/motifs to include |
+| `avoid_elements` | list of strings | recommended | Hard exclusions for image generation |
+| `typography_in_images` | boolean | yes (when visual_identity present) | Whether text overlays are used |
+| `font_mood` | string | conditional | Required when `typography_in_images: true` |
+
+### F6.3. Fallback Rule
+
+**Missing `visual_identity` is NOT an error.** When `visual_identity` is absent (V3 config, skipped during init, or pre-V4 config):
+
+- Image generation MUST proceed using neutral/professional defaults
+- Default style: `flat-illustration`
+- Default mood: `professional, clear, approachable`
+- Default palette: `neutral blues, grays, white`
+- Default avoid: `stock photo clichés, generic business imagery, lorem ipsum text`
+- All prompt content is derived from the post body alone
+
+This fallback applies to ALL format_type values (post, carousel, article, series). NO phase should block or return an error solely because `visual_identity` is absent.

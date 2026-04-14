@@ -66,16 +66,17 @@ done
 
 echo ""
 echo "[prompts]"
-for phase in orchestrator init scan ideate draft publish profile; do
+for phase in orchestrator init scan ideate draft publish profile image; do
   copy_if_exists "$SRC/prompts/content/$phase.md" "$OPENCODE_ROOT/prompts/content/$phase.md"
 done
 
 echo ""
 echo "[skills]"
-for skill in content-init content-scan content-ideate content-draft content-publish content-profile; do
+for skill in content-init content-scan content-ideate content-draft content-publish content-profile content-image; do
   if [[ -d "$SRC/skills/$skill" ]]; then
     mkdir -p "$OPENCODE_ROOT/skills/$skill"
     cp -r "$SRC/skills/$skill/." "$OPENCODE_ROOT/skills/$skill/"
+    chmod -R u=rwX,g=rX,o=rX "$OPENCODE_ROOT/skills/$skill"
     echo "  copied: skills/$skill → $OPENCODE_ROOT/skills/$skill"
   else
     echo "  skip (not found): $SRC/skills/$skill"
@@ -86,6 +87,7 @@ done
 if [[ -f "$SRC/skills/_shared/content-phase-common.md" ]]; then
   mkdir -p "$OPENCODE_ROOT/skills/_shared"
   cp "$SRC/skills/_shared/content-phase-common.md" "$OPENCODE_ROOT/skills/_shared/content-phase-common.md"
+  chmod u=rw,g=r,o=r "$OPENCODE_ROOT/skills/_shared/content-phase-common.md"
   echo "  copied: skills/_shared/content-phase-common.md"
 fi
 

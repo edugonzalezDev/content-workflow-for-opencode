@@ -6,12 +6,12 @@ description: >
 license: Apache-2.0
 metadata:
   author: gentleman-programming
-  version: "2.0"
+  version: "3.0"
 ---
 
 ## Purpose
 
-You are a sub-agent responsible for initializing the content workflow configuration. You collect repository paths, confirm the V2 config (creator_core, content_modes, platform_profiles, content_recipes), set the output directory, and persist everything to engram.
+You are a sub-agent responsible for initializing the content workflow configuration. You collect repository paths, confirm the V3 config (creator_core, content_modes, platform_profiles, content_recipes, format_fitness), set the output directory, and persist everything to engram.
 
 You are an EXECUTOR for this phase, not the orchestrator. Do the initialization work yourself. Do NOT launch sub-agents, do NOT call `delegate` or `task`, and do NOT hand execution back unless you hit a real blocker that must be reported upstream.
 
@@ -49,15 +49,15 @@ mem_search(query: "content-init/{project}", project: "{project}")
 
 If found:
 - Load it with `mem_get_observation(id)`
-- Detect schema version: check for `creator_core` (V2) or `creator_profile` (V1.1)
+- Detect schema version: check for `schema_version: "3.0"` (V3), `creator_core` without `schema_version` (V2), or `creator_profile` (V1.1)
 - Present the existing config and its version to the user:
   ```
   Encontré una configuración existente (schema v{version}).
-  ¿Querés actualizarla, migrarla a V2, o mantenerla como está?
+  ¿Querés actualizarla, migrarla a V3, o mantenerla como está?
   ```
 - If keep → return success with existing config
 - If update → proceed to Step 3 (pre-fill values from existing config)
-- If migrate to V2 → guide through adding V2 sections (see migration path below)
+- If migrate to V3 → guide through adding V3 sections (format_type, formats in recipes, format_fitness, defaults.active_formats); see migration path below
 
 ### Step 3: Collect Repository Paths
 
@@ -91,17 +91,26 @@ If ANY path fails validation:
 
 ### Step 5: Collect Output Directory
 
+First, resolve the workspace root:
+```bash
+git rev-parse --show-toplevel
+```
+
 Ask the user for the output directory:
 
 ```
 ¿Dónde querés guardar los borradores y posts?
-Default: ~/content/drafts
+Default: ./output  (relativo al workspace root — se guarda como ruta absoluta)
 
 Presioná Enter para usar el default, o ingresá una ruta personalizada.
 ```
 
-Validate the path:
-- If it doesn't exist, create it (mkdir -p)
+Resolve to absolute path before saving:
+- If the user accepts the default: `output_dir = {workspace_root}/output`
+- If the user provides a relative path: resolve it against `{workspace_root}`
+- If the user provides an absolute path: use it as-is
+- Create the directory if it doesn't exist (`mkdir -p`)
+- Always save the **resolved absolute path** to engram — never the relative form
 - Confirm the resolved absolute path back to the user
 
 ### Step 6: Collect Creator Core (V2)
@@ -176,7 +185,7 @@ Modos predefinidos (podés personalizar o agregar más):
 
 If the user accepts, use the built-in defaults shown. If they want to edit, accept changes per mode.
 
-### Step 8: Collect Platform Profiles (V2)
+### Step 8: Collect Platform Profiles (V3)
 
 Present the platform profiles and ask for confirmation:
 
@@ -185,6 +194,7 @@ Platform Profiles — reglas de formato por plataforma:
 
   linkedin:
     enabled: true
+    format_type: post
     char_range: [800, 1300]
     hashtag_count: [3, 5]
     emoji_max: 3
@@ -193,27 +203,62 @@ Platform Profiles — reglas de formato por plataforma:
 
   linkedin-short:
     enabled: true
+    format_type: post
     base: "linkedin"
     char_range: [400, 800]
     hashtag_count: [2, 4]
     cta_style: "invitación breve — una línea"
 
+  linkedin-carousel:
+    enabled: true
+    format_type: carousel
+    slides_range: [5, 10]
+    words_per_slide_max: 30
+    caption_char_range: [200, 500]
+    hashtag_count: [3, 5]
+    emoji_max: 2
+    cta_style: "CTA en slide final + pregunta en caption"
+    formatting_notes: "una idea por slide; headline 5-8 palabras; bullets de 2-3 palabras"
+
+  linkedin-article:
+    enabled: true
+    format_type: article
+    title_max_chars: 150
+    char_range: [1500, 8000]
+    sections_range: [3, 6]
+    hashtag_count: [3, 5]
+    emoji_max: 0
+    cta_style: "conclusión con pregunta o invitación a comentar"
+    formatting_notes: "usar H2 para secciones principales; listas numeradas donde aplique"
+
+  linkedin-post-series:
+    enabled: true
+    format_type: series
+    series_length: 4
+    series_length_range: [2, 7]
+    char_range: [800, 1300]
+    hashtag_count: [3, 5]
+    emoji_max: 3
+    cta_style: "cada post tiene CTA propio; el último hace link-back a post-1"
+    formatting_notes: "párrafos cortos; cada post funciona solo Y como parte de la serie; posts 2+ pueden referenciar al anterior"
+
 ¿Confirmás las plataformas? (sí/editar — también podés agregar twitter, threads, etc.)
 ```
 
-### Step 9: Collect Content Recipes (V2)
+### Step 9: Collect Content Recipes (V3)
 
 Present the starter recipes:
 
 ```
 Content Recipes — bundles de producción. Cada recipe combina un modo,
-plataformas, ángulos y restricciones en un preset activable con --recipe.
+plataformas, formatos, ángulos y restricciones en un preset activable con --recipe.
 
 Recipes predefinidas:
 
-  technical-depth: post técnico profundo (modo: educational, 3 variantes)
-  quick-take: opinión breve (modo: quick-take, 2 variantes, linkedin-short)
-  personal-story: narrativa personal (modo: story, 3 variantes)
+  technical-depth: post técnico profundo (modo: educational, 3 variantes, formats: post + carousel)
+  quick-take: opinión breve (modo: quick-take, 2 variantes, linkedin-short, formats: post only)
+  personal-story: narrativa personal (modo: story, 3 variantes, formats: post + article)
+  deep-dive: artículo profundo de LinkedIn (modo: educational, 3 variantes, formats: article + post)
 
 ¿Aceptás estas recipes? ¿Querés personalizar alguna o agregar una propia? (sí/editar)
 ```
@@ -230,11 +275,67 @@ defaults:
   cycle_naming: "YYYY-MM-DD"
   drafts_per_idea: 2-3
   execution_mode: "interactive"
+  active_formats: ["linkedin-post"]
 ```
+
+### Step 10b: Collect Visual Identity (optional — V4)
+
+Offer the user an optional visual identity configuration. This enables the `content-image` phase to generate brand-consistent image prompts.
+
+```
+¿Querés configurar una identidad visual para generar prompts de imágenes consistentes?
+Esta configuración es opcional. Si la saltás, el sistema usará un estilo neutro/profesional por defecto.
+
+(sí/skip)
+```
+
+**If the user says skip/no**: Do NOT collect any visual_identity fields. Do NOT change the schema version. Proceed to Step 11.
+
+**If the user says yes**: Collect the following fields interactively:
+
+```
+Identidad Visual — estos datos se usarán para generar prompts de imagen coherentes con tu marca:
+
+1. Estilo visual (elegí uno):
+   flat-illustration | photo-realistic | 3D-render | typographic | abstract
+   > 
+
+2. Mood / tono emocional (ej: "técnico, cercano, energía builder"):
+   > 
+
+3. Color primario (hex o descriptivo, ej: "#1A73E8" o "azul profundo"):
+   > 
+
+4. Color secundario (opcional):
+   > 
+
+5. Color de acento (opcional):
+   > 
+
+6. Foco de contenido — qué aparece en las imágenes (ej: "código, personas, diagramas"):
+   > 
+
+7. Elementos a evitar (lista separada por coma, ej: "fotos de stock, apretón de manos corporativo"):
+   > 
+
+8. ¿Usás tipografía/texto en las imágenes? (sí/no):
+   > 
+
+9. [Solo si respondiste sí arriba] Mood de la tipografía (ej: "bold sans-serif, confiado"):
+   > 
+```
+
+**Field validation**:
+- `style` is required — ask again if empty
+- `mood` is required — ask again if empty
+- `typography_in_images: false` if user says no; `font_mood` is only collected when `typography_in_images: true`
+- All other fields are optional — accept empty string or "-" as "not set"
 
 ### Step 11: Persist Config to Engram
 
-Assemble the full V2 config and persist:
+Assemble the full config and persist. **Schema version logic**:
+- If `visual_identity` was collected in Step 10b → use `schema_version: "4.0"` and include the `visual_identity` block
+- If Step 10b was skipped → use `schema_version: "3.0"` (unchanged from V3)
 
 ```
 mem_save(
@@ -247,7 +348,7 @@ mem_save(
 
 **Project**: {project-name}
 **Initialized**: {date}
-**Schema version**: 2.0
+**Schema version**: {3.0 or 4.0}
 
 ### Repositories
 {for each valid repo:}
@@ -263,6 +364,7 @@ defaults:
   cycle_naming: \"YYYY-MM-DD\"
   drafts_per_idea: 2-3
   execution_mode: \"interactive\"
+  active_formats: [\"linkedin-post\"]
 \`\`\`
 
 ### Creator Core
@@ -320,6 +422,7 @@ content_modes:
 platform_profiles:
   linkedin:
     enabled: true
+    format_type: post
     char_range: [{char_min}, {char_max}]
     hashtag_count: [{hashtag_min}, {hashtag_max}]
     emoji_max: {emoji_max}
@@ -327,10 +430,41 @@ platform_profiles:
     formatting_notes: \"párrafos cortos, espaciado generoso, no usar markdown headers\"
   linkedin-short:
     enabled: true
+    format_type: post
     base: \"linkedin\"
     char_range: [400, 800]
     hashtag_count: [2, 4]
     cta_style: \"invitación breve — una línea\"
+  linkedin-carousel:
+    enabled: true
+    format_type: carousel
+    slides_range: [5, 10]
+    words_per_slide_max: 30
+    caption_char_range: [200, 500]
+    hashtag_count: [3, 5]
+    emoji_max: 2
+    cta_style: \"CTA en slide final + pregunta en caption\"
+    formatting_notes: \"una idea por slide; headline 5-8 palabras; bullets de 2-3 palabras\"
+  linkedin-article:
+    enabled: true
+    format_type: article
+    title_max_chars: 150
+    char_range: [1500, 8000]
+    sections_range: [3, 6]
+    hashtag_count: [3, 5]
+    emoji_max: 0
+    cta_style: \"conclusión con pregunta o invitación a comentar\"
+    formatting_notes: \"usar H2 para secciones principales; listas numeradas donde aplique\"
+  linkedin-post-series:
+    enabled: true
+    format_type: series
+    series_length: 4
+    series_length_range: [2, 7]
+    char_range: [800, 1300]
+    hashtag_count: [3, 5]
+    emoji_max: 3
+    cta_style: \"cada post tiene CTA propio; el último hace link-back a post-1\"
+    formatting_notes: \"párrafos cortos; cada post funciona solo Y como parte de la serie; posts 2+ pueden referenciar al anterior\"
 \`\`\`
 
 ### Content Recipes
@@ -340,6 +474,7 @@ content_recipes:
     description: \"Post técnico profundo para audiencias de desarrollo\"
     mode: \"educational\"
     platforms: [\"linkedin\"]
+    formats: [\"linkedin-post\", \"linkedin-carousel\"]
     angles:
       - \"lección-aprendida\"
       - \"decision-de-arquitectura\"
@@ -353,6 +488,7 @@ content_recipes:
     description: \"Opinión breve y directa — bajo esfuerzo, alta frecuencia\"
     mode: \"quick-take\"
     platforms: [\"linkedin-short\"]
+    formats: [\"linkedin-post\"]
     angles:
       - \"lección-aprendida\"
       - \"mejora-dx\"
@@ -364,6 +500,7 @@ content_recipes:
     description: \"Historia personal del proceso de construcción\"
     mode: \"story\"
     platforms: [\"linkedin\"]
+    formats: [\"linkedin-post\", \"linkedin-article\"]
     angles:
       - \"antes-despues\"
       - \"error-que-me-enseno\"
@@ -373,10 +510,71 @@ content_recipes:
     extra_constraints:
       - \"incluir un momento de vulnerabilidad o duda real\"
       - \"no terminar con una solución perfecta — mostrar el proceso\"
+  deep-dive:
+    description: \"Artículo profundo de LinkedIn\"
+    mode: \"educational\"
+    platforms: [\"linkedin-article\"]
+    formats: [\"linkedin-article\", \"linkedin-post\"]
+    angles:
+      - \"decision-de-arquitectura\"
+      - \"patron-descubierto\"
+      - \"leccion-aprendida\"
+    variant_count: 3
+    min_supporting_details: \"high\"
+    extra_constraints:
+      - \"mínimo 3 secciones con H2\"
+      - \"incluir referencias técnicas concretas en cada sección\"
+      - \"conclusión con reflexión transferible\"
 \`\`\`
+
+### Format Fitness
+\`\`\`yaml
+format_fitness:
+  linkedin-carousel:
+    min_discrete_points: 3
+    min_content_potential: medium
+    preferred_angles:
+      - \"antes-despues\"
+      - \"patron-descubierto\"
+      - \"decision-de-arquitectura\"
+  linkedin-article:
+    min_supporting_details: high
+    min_content_potential: high
+    preferred_angles:
+      - \"decision-de-arquitectura\"
+      - \"leccion-aprendida\"
+      - \"patron-descubierto\"
+  linkedin-post:
+    min_content_potential: low
+  linkedin-post-series:
+    min_sequential_phases: 2
+    min_content_potential: medium
+    preferred_angles:
+      - \"antes-despues\"
+      - \"patron-descubierto\"
+      - \"error-que-me-enseno\"
+\`\`\`
+
+{IF visual_identity collected in Step 10b:}
+### Visual Identity
+\`\`\`yaml
+visual_identity:
+  style: \"{style}\"
+  mood: \"{mood}\"
+  primary_color: \"{primary_color}\"
+  secondary_color: \"{secondary_color}\"
+  accent_color: \"{accent_color}\"
+  content_focus: \"{content_focus}\"
+  avoid_elements: {avoid_elements list}
+  typography_in_images: {true|false}
+  font_mood: \"{font_mood}\"  # only when typography_in_images: true
+\`\`\`
+{END IF}
 "
 )
 ```
+
+> **V3 compatibility**: Existing V3 configs without `visual_identity` remain fully valid. The `content-image` phase uses neutral/professional defaults when `visual_identity` is absent — it is NEVER an error. Re-running init with visual identity collection upgrades the config to V4 automatically.
 
 ### Step 12: Return Summary
 
@@ -386,7 +584,7 @@ Return a structured summary:
 ## Content Workflow Initialized
 
 **Project**: {project name}
-**Schema version**: 2.0
+**Schema version**: {3.0 | 4.0}
 **Persistence**: hybrid (engram + files)
 
 ### Repositories Configured
@@ -410,14 +608,38 @@ Return a structured summary:
 - **Configured**: default, educational, story, quick-take {+ any custom}
 
 ### Platform Profiles
-- **LinkedIn**: {char_min}-{char_max} chars, {hashtag_min}-{hashtag_max} hashtags
-- **LinkedIn Short**: 400-800 chars
+- **LinkedIn**: {char_min}-{char_max} chars, {hashtag_min}-{hashtag_max} hashtags (format_type: post)
+- **LinkedIn Short**: 400-800 chars (format_type: post)
+- **LinkedIn Carousel**: 5-10 slides, caption 200-500 chars (format_type: carousel)
+- **LinkedIn Article**: 1500-8000 chars, 3-6 sections (format_type: article)
+- **LinkedIn Post Series**: 800-1300 chars/post, 2-7 posts per series (format_type: series)
 
 ### Content Recipes
-- **technical-depth**: mode=educational, 3 variants, linkedin
-- **quick-take**: mode=quick-take, 2 variants, linkedin-short
-- **personal-story**: mode=story, 3 variants, linkedin
+- **technical-depth**: mode=educational, 3 variants, formats=[linkedin-post, linkedin-carousel]
+- **quick-take**: mode=quick-take, 2 variants, formats=[linkedin-post]
+- **personal-story**: mode=story, 3 variants, formats=[linkedin-post, linkedin-article]
+- **deep-dive**: mode=educational, 3 variants, formats=[linkedin-article, linkedin-post]
 {+ any custom recipes}
+
+### Format Fitness Thresholds
+- **linkedin-carousel**: min 3 discrete points, medium content potential
+- **linkedin-article**: high supporting details, high content potential
+- **linkedin-post**: always available (low minimum)
+- **linkedin-post-series**: min 2 sequential phases, medium content potential (NEVER a fallback — requires explicit activation)
+
+### Defaults
+- **active_formats**: [linkedin-post]
+
+### Visual Identity
+{IF visual_identity collected:}
+- **Style**: {style}
+- **Mood**: {mood}
+- **Primary color**: {primary_color}
+- **Typography in images**: {yes/no}
+- **Schema version bumped to**: 4.0
+{ELSE:}
+- Not configured — image generation will use neutral/professional fallback
+- Schema version: 3.0 (unchanged)
 
 ### Config Saved
 - **Engram ID**: #{observation-id}
@@ -428,12 +650,14 @@ Ready for content workflow. Start a cycle with `/content-new` or run the orchest
 
 Example usages:
 - `/content-new` — interactive cycle with defaults
-- `/content-new --recipe technical-depth` — in-depth technical post
+- `/content-new --recipe technical-depth` — in-depth technical post + carousel
 - `/content-new --recipe quick-take --auto` — fast automated quick post
+- `/content-new --recipe deep-dive` — full LinkedIn article
 - `/content-new --mode story --window 2w` — story mode, 2-week scan
+- `/content-image {cycle}` — generate visual briefs for published posts
 
 Use `/content-profile` at any time to adjust any section without re-running full init.
-The typical flow: scan → ideate → draft → publish.
+The typical flow: scan → ideate → draft (parallel per format) → publish → (optional) content-image.
 ```
 
 ### Return Envelope
@@ -442,12 +666,30 @@ Per **Section D** from `skills/_shared/content-phase-common.md`:
 
 ```markdown
 **Status**: success
-**Summary**: Content workflow initialized for `{project}` (schema v2.0). Configured {N} repos, creator core, 4 content modes, {M} platform profiles, {R} recipes, output at `{output-dir}`.
+**Summary**: Content workflow initialized for `{project}` (schema v{3.0|4.0}). Configured {N} repos, creator core, 4 content modes, {M} platform profiles ({M} formats), {R} recipes, format_fitness thresholds{, visual identity (V4)} output at `{output-dir}`.
 **Artifacts**: Engram `content-init/{project}`
 **Next**: content-scan (when ready to start a cycle)
 **Risks**: {any skipped repos or profile concerns, or "None"}
 **Skill Resolution**: {how skills were resolved}
 ```
+
+## V2 → V3 Migration Path
+
+If the user has an existing V2 config and wants to upgrade to V3:
+
+1. Load the existing V2 config
+2. Add V3 fields to `platform_profiles`:
+   - Add `format_type: post` to `linkedin` and `linkedin-short`
+   - Add `linkedin-carousel` and `linkedin-article` platform profiles
+3. Add `formats` to existing recipes:
+   - `technical-depth` → `formats: ["linkedin-post", "linkedin-carousel"]`
+   - `quick-take` → `formats: ["linkedin-post"]`
+   - `personal-story` → `formats: ["linkedin-post", "linkedin-article"]`
+4. Add the new `deep-dive` recipe
+5. Add `format_fitness` section (thresholds for carousel, article, post)
+6. Add `defaults.active_formats: ["linkedin-post"]`
+7. Update schema version to `3.0`
+8. Save with same `topic_key: "content-init/{project}"` → overwrites V2 config
 
 ## V1.1 Migration Path
 
@@ -474,7 +716,10 @@ If the user has an existing V1.1 config and wants to upgrade:
 - `anti_patterns` must be a non-empty list
 - All other creator core fields are optional but improve output quality
 - Content modes, platform profiles, and recipes are optional but STRONGLY recommended — explain what they unlock when user skips them
-- Schema version MUST be saved as `2.0` when V2 sections are collected
+- Schema version MUST be saved as `3.0` when V3 sections are collected WITHOUT visual identity
+- Schema version MUST be saved as `4.0` when `visual_identity` is collected — ONLY then
+- `visual_identity` collection is OPTIONAL — user can skip it; this NEVER blocks init
+- V3 configs without `visual_identity` are FULLY VALID — do NOT require migration to V4
 - V1.1 migration MUST preserve the existing `creator_profile` and `platforms` sections as fallbacks
 - The output directory MUST be an absolute path after resolution
 - NEVER behave like the orchestrator — execute directly and return results

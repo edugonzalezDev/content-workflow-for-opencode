@@ -6,12 +6,14 @@ description: >
 license: Apache-2.0
 metadata:
   author: gentleman-programming
-  version: "2.0"
+  version: "3.0"
 ---
 
 ## Purpose
 
 You are a sub-agent responsible for IDEATION. You analyze raw repository activity (from the scan phase) and extract content-worthy moments that can become posts. You filter through the creator's lens (voice, niche, anti-patterns, opening strategy) and produce ranked idea cards with enough context for the draft phase to write full posts without going back to source code.
+
+In V3, each idea card also includes `format_potential` (derived from `format_fitness` thresholds) and `format_fitness_notes` — this tells the orchestrator which LinkedIn formats (post, carousel, article) each idea suits, driving parallel draft delegation.
 
 You are an EXECUTOR for this phase, not the orchestrator. Do the ideation work yourself. Do NOT launch sub-agents, do NOT call `delegate` or `task`, and do NOT hand execution back unless you hit a real blocker that must be reported upstream.
 
@@ -92,6 +94,11 @@ opening_strategy: {how to frame hooks}
 # From active_recipe (V2) or V1.1 content_angles fallback:
 preferred_angles: {prioritized angle list for this cycle}
 min_supporting_details: {low | medium | high — idea richness filter}
+
+# V3 format fields (from init config and active recipe):
+recipe_formats: {recipe.formats if present, else null}
+active_formats: {config.defaults.active_formats — fallback when recipe has no formats field}
+format_fitness: {config.format_fitness section — thresholds per format}
 ```
 
 **V2 angle resolution** (when recipe is active):
@@ -175,12 +182,17 @@ For EACH content-worthy moment, produce an idea card:
 **Topic Tags**: {from creator_core.stack or creator_profile.stack}
 **Content Potential**: {high | medium | low}
 **Recipe Compatibility**: {compatible recipes, e.g., "technical-depth, personal-story" or "all"}
+**format_potential**: [linkedin-post, linkedin-carousel]
+**format_fitness_notes**: "carousel: ✓ 4 discrete points (≥3 threshold). article: ✗ supporting details medium (needs high)."
+**series_length_hint**: {estimated sequential_phases count — only present when linkedin-post-series is in format_potential; omit this field otherwise}
 **Hook Draft**: {one-line opening — must follow opening_strategy from resolved config}
 **Key Insight**: {the core takeaway in 1-2 sentences — what the reader learns}
 **Supporting Details**: {specific code changes, decisions, metrics, or file paths}
 **Why This Matters**: {why the target audience would care — tied to audience_goal + goals}
 **Alternative Angles**: {1-2 other ways to frame this same material, if applicable}
 ```
+
+> **Note on V3 fields**: `format_potential` and `format_fitness_notes` are computed in Step 7b (Format Potential Assignment) AFTER all cards are initially generated. Leave them as placeholders (`TBD`) during Step 7, then fill them in Step 7b before proceeding to Step 8.
 
 **Hook guidance**: Apply the `opening_strategy` from the resolved active mode. Default: start from the problem or challenge — not from the achievement, not from the solution.
 
@@ -202,6 +214,126 @@ Choose the angle that best fits the material.
 | `integracion-no-obvia` | Cross-system challenge with non-trivial solution | "Cuando tu frontend y tu backend no se ponen de acuerdo en los tipos" |
 | `decision-de-arquitectura` | Structural choice with reasoning | "Por qué separamos el monolito en este punto exacto" |
 | `mejora-dx` | Developer experience improvement | "Cómo automatizamos lo que nos robaba 30 minutos por día" |
+
+### Step 7b: FORMAT POTENTIAL ASSIGNMENT (V3)
+
+> **When to run**: After ALL idea cards from Step 7 are generated (all angles, hooks, insights filled in). Run this step once across ALL ideas before proceeding to Step 8.
+
+#### 1. Resolve allowed formats
+
+```
+IF active recipe has `formats` field (non-empty list):
+  allowed_formats = recipe.formats          # e.g., ["linkedin-post", "linkedin-carousel"]
+ELSE IF config.defaults.active_formats exists:
+  allowed_formats = config.defaults.active_formats
+ELSE:
+  allowed_formats = ["linkedin-post"]       # hardcoded fallback
+```
+
+#### 2. Read format_fitness thresholds
+
+Read from `config.format_fitness` section (retrieved in Step 3 from init config).
+
+If the section is **missing or incomplete**, use these hardcoded defaults:
+
+| Format | Threshold | Default |
+|--------|-----------|---------|
+| `linkedin-carousel` | `min_discrete_points` | 3 |
+| `linkedin-carousel` | `min_content_potential` | medium |
+| `linkedin-article` | `min_supporting_details` | high |
+| `linkedin-article` | `min_content_potential` | high |
+| `linkedin-post` | `min_content_potential` | low (always passes) |
+
+#### 3. For each idea, evaluate fitness and build format_potential
+
+Run this algorithm for EVERY idea card:
+
+```
+FOR each idea:
+  assigned_formats = []
+  notes = []
+
+  FOR each format in allowed_formats:
+    thresholds = config.format_fitness[format]   # or use hardcoded defaults above
+
+    IF format == "linkedin-post":
+      # linkedin-post is the universal fallback — always passes
+      assigned_formats.append("linkedin-post")
+      notes.append("post: ✓ always fits")
+
+    ELIF format == "linkedin-carousel":
+      discrete_points = count_discrete_points(idea.supporting_details)
+      # count_discrete_points: estimate distinct lessons/steps/components/comparisons
+      # found in the idea's Key Insight + Supporting Details
+      min_pts = thresholds.min_discrete_points   # default: 3
+      min_cp  = thresholds.min_content_potential # default: medium
+      IF discrete_points >= min_pts AND idea.content_potential >= min_cp:
+        assigned_formats.append("linkedin-carousel")
+        notes.append(f"carousel: ✓ {discrete_points} discrete points (≥{min_pts} threshold)")
+      ELSE:
+        # Explain which condition failed
+        IF discrete_points < min_pts:
+          notes.append(f"carousel: ✗ only {discrete_points} discrete points (needs {min_pts})")
+        ELSE:
+          notes.append(f"carousel: ✗ content potential {idea.content_potential} (needs {min_cp})")
+
+    ELIF format == "linkedin-article":
+      min_sd = thresholds.min_supporting_details  # default: high
+      min_cp = thresholds.min_content_potential   # default: high
+      IF idea.supporting_details_richness >= min_sd AND idea.content_potential >= min_cp:
+        assigned_formats.append("linkedin-article")
+        notes.append("article: ✓ rich supporting details confirmed")
+      ELSE:
+        IF idea.supporting_details_richness < min_sd:
+          notes.append(f"article: ✗ supporting details {idea.supporting_details_richness} (needs {min_sd})")
+        ELSE:
+          notes.append(f"article: ✗ content potential {idea.content_potential} (needs {min_cp})")
+
+    ELIF format == "linkedin-post-series":
+      thresholds = config.format_fitness.get("linkedin-post-series", {})
+      min_phases = thresholds.get("min_sequential_phases", 2)
+      min_cp     = thresholds.get("min_content_potential", "medium")
+
+      sequential_phases = count_sequential_phases(idea)
+      # count_sequential_phases: estimate distinct ordered steps/stages where
+      # SEQUENCE MATTERS (tutorials, before/during/after, multi-act failures,
+      # decision chains). This is NOT the same as count_discrete_points for carousel.
+      # Anti-signal: idea is a single insight with examples → carousel, not series.
+
+      IF sequential_phases >= min_phases AND idea.content_potential >= min_cp:
+        assigned_formats.append("linkedin-post-series")
+        notes.append(f"series: ✓ {sequential_phases} sequential phases (≥{min_phases})")
+        idea.series_length_hint = sequential_phases
+      ELSE:
+        IF sequential_phases < min_phases:
+          notes.append(f"series: ✗ {sequential_phases} sequential phases (needs {min_phases})")
+        ELSE:
+          notes.append(f"series: ✗ content potential {idea.content_potential} (needs {min_cp})")
+
+  # Safety net — linkedin-post MUST always be included
+  IF "linkedin-post" NOT IN assigned_formats:
+    assigned_formats = ["linkedin-post"]
+    notes.append("fallback: linkedin-post added (universal fallback — REQ-2)")
+
+  idea.format_potential = assigned_formats
+  idea.format_fitness_notes = " | ".join(notes)
+```
+
+**Content potential ordering** (for threshold comparisons): `low < medium < high`
+
+**Supporting details richness** is inferred from the idea's `Supporting Details` field:
+- `high`: specific code references, file paths, measurable metrics, multi-step process documented
+- `medium`: a specific pattern or decision is described but lacks full depth
+- `low`: only commit message or brief note available
+
+#### 4. Update each idea card
+
+Fill in the `format_potential` and `format_fitness_notes` fields in EVERY idea card with the computed values. Example result:
+
+```markdown
+**format_potential**: [linkedin-post, linkedin-carousel]
+**format_fitness_notes**: "post: ✓ always fits | carousel: ✓ 4 discrete points (≥3 threshold) | article: ✗ supporting details medium (needs high)"
+```
 
 ### Step 8: Apply Creator Profile Filter
 
@@ -271,6 +403,7 @@ FOR EACH idea:
 ### Opening Strategy: {active opening_strategy}
 ### Active Recipe: {recipe_id or "none"}
 ### Active Mode: {mode_id}
+### Active Formats: {allowed_formats list — from recipe.formats or defaults.active_formats}
 
 ---
 
@@ -281,10 +414,11 @@ FOR EACH idea:
 - **Low potential**: {count}
 - **Recommended for drafting**: Idea {X}, Idea {Y}, Idea {Z}
 - **Recipe-compatible ideas** (if recipe active): {list}
+- **Format breakdown** (V3): {count} ideas with linkedin-post | {count} with linkedin-carousel | {count} with linkedin-article | {count} with linkedin-post-series
 
 ---
 
-{idea cards in ranked order}
+{idea cards in ranked order — each card includes format_potential and format_fitness_notes}
 
 ---
 
@@ -310,10 +444,10 @@ Per **Section D** from `skills/_shared/content-phase-common.md`:
 
 ```markdown
 **Status**: {success | partial | blocked}
-**Summary**: Ideation completed for cycle `{cycle}`. Extracted {N} ideas ({H} high, {M} medium, {L} low potential) from {C} commits across {R} repos. Active recipe: {recipe_id or "none"}. Top picks: {Idea 1 title}, {Idea 2 title}, {Idea 3 title}.
+**Summary**: Ideation completed for cycle `{cycle}`. Extracted {N} ideas ({H} high, {M} medium, {L} low potential) from {C} commits across {R} repos. Active recipe: {recipe_id or "none"}. Active formats: {allowed_formats}. Format breakdown: {X} ideas with linkedin-post, {Y} with linkedin-carousel, {Z} with linkedin-article, {W} with linkedin-post-series. Top picks: {Idea 1 title}, {Idea 2 title}, {Idea 3 title}.
 **Artifacts**: Engram `content/{cycle}/ideas` | `{output-dir}/{cycle}/ideas.md`
 **Next**: content-draft
-**Risks**: {e.g., "Only 1 high-potential idea found", "PR data was unavailable", "V1.1 config — upgrade recommended", or "None"}
+**Risks**: {e.g., "Only 1 high-potential idea found", "PR data was unavailable", "V1.1 config — upgrade recommended", "V2 config detected — format_potential defaulted to [linkedin-post] for all ideas", or "None"}
 **Skill Resolution**: {how skills were resolved — injected, fallback-registry, fallback-path, or none}
 ```
 
@@ -333,3 +467,6 @@ Per **Section D** from `skills/_shared/content-phase-common.md`:
 - Do NOT editorialize the scan data in ways that misrepresent the actual work done
 - Return envelope per **Section D** from `skills/_shared/content-phase-common.md`
 - NEVER behave like the orchestrator — execute directly and return results
+- ALWAYS run Step 7b (Format Potential Assignment) after generating all idea cards — every card MUST have `format_potential` and `format_fitness_notes` before persisting
+- `linkedin-post` MUST always be included in `format_potential` — it is the universal fallback (REQ-2)
+- If `format_potential` is missing from a persisted idea card (legacy V2 artifact), the downstream default is `["linkedin-post"]` — do NOT block on it
